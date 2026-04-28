@@ -1,0 +1,138 @@
+# ============================================================
+# 轻量量化交易框架 - 配置模板
+# 使用前：cp config.yaml.example config.yaml，填写真实参数
+# 敏感字段（密码/Key）建议放 .env，此处用 ${ENV_VAR} 引用
+# ============================================================
+
+# 运行模式：live(实盘) / simulation(仿真) / backtest(回测)
+mode: simulation
+
+# ── 券商接入（首创证券）──────────────────────────────────────
+broker:
+  name: chinaFirst          # chinaFirst / mock
+  account: "${BROKER_ACCOUNT}"
+  password: "${BROKER_PASSWORD}"
+  # 同花顺客户端路径（仅 Windows 实盘需要）
+  exe_path: "C:/同花顺/xiadan.exe"
+  # 接口类型：ths（同花顺）/ mock
+  interface: ths
+  # 连接超时（秒）
+  timeout: 15
+  # 失败重试次数
+  retry: 3
+
+# ── 资金配置 ─────────────────────────────────────────────────
+capital:
+  total: 500000.0           # 总资金（元）
+  min_idle: 5000.0          # 最小保留现金（防止全仓）
+  # 各策略最大仓位比例（sum 不超过 1.0）
+  strategy_limits:
+    cash_etf: 0.30
+    cross_border_etf: 0.25
+    cb_arbitrage: 0.15
+    repo: 0.40
+
+# ── 风险参数（硬约束）────────────────────────────────────────
+risk:
+  max_daily_loss_pct: 0.005  # 单日最大亏损 0.5%
+  max_drawdown_pct: 0.02     # 累计回撤 2% 自动暂停
+  circuit_breaker_pct: 0.05  # 单标的异常跳价熔断 5%
+  pre_market_stop: "09:20"   # 盘前最早下单时间
+  post_market_stop: "14:58"  # 盘后停止新订单（逆回购除外）
+  repo_deadline: "14:58"     # 逆回购截止时间
+  no_premium_buy: true       # 禁止溢价买入货基/ETF
+
+# ── 策略配置（各策略独立开关 + 参数）────────────────────────
+strategies:
+  cash_etf:
+    enabled: true
+    symbols: ["511990.SS", "511880.SS", "159001.SZ"]
+    min_annual_yield: 2.0    # 年化收益率门槛（%）
+    lot_size: 100            # 最小交易单位（份）
+    max_position_cny: 150000
+    pre_holiday_only: false  # true=仅节假日前买入
+
+  cross_border_etf:
+    enabled: true
+    targets:
+      - etf_code: "159632.SZ"
+        index_ticker: "^NDX"
+        fx_pair: "USDCNY=X"
+        premium_thr: 0.012   # 溢价>1.2%申购
+        discount_thr: 0.010  # 折价>1.0%赎回
+      - etf_code: "513130.SS"
+        index_ticker: "^HSTECH"
+        fx_pair: "HKDCNY=X"
+        premium_thr: 0.015
+        discount_thr: 0.012
+      - etf_code: "513520.SS"
+        index_ticker: "^N225"
+        fx_pair: "JPYCNY=X"
+        premium_thr: 0.015
+        discount_thr: 0.012
+    min_profit_after_cost: 0.005
+    max_position_cny: 125000
+
+  cb_arbitrage:
+    enabled: true
+    min_discount_pct: 0.5    # 转债折价超过 0.5% 触发
+    max_hold_days: 1         # 折价转股最长持有天数
+    max_position_cny: 75000
+    # 可转债列表（建议每日从 akshare 拉取全量）
+    watch_list: []
+
+  repo:
+    enabled: true
+    symbols:
+      sh: "204001.SS"        # 上交所GC001
+      sz: "131810.SZ"        # 深交所R-001
+    min_rate: 1.5            # 最低利率门槛（年化%）
+    prefer_month_end: true   # 月末/季末优先加大投入
+    max_position_cny: 200000
+
+# ── 行情数据源 ───────────────────────────────────────────────
+data:
+  sources: ["eastmoney", "sina"]   # 按优先级排列
+  tick_interval: 3                 # 行情轮询间隔（秒）
+  cache_ttl: 30                    # 本地缓存有效期（秒）
+  iopv_update_interval: 10         # IOPV刷新间隔（秒）
+
+# ── API 服务 ─────────────────────────────────────────────────
+api:
+  host: "0.0.0.0"
+  port: 8080
+  enable_docs: true         # 启用 /docs SwaggerUI
+  auth_token: "${API_TOKEN}" # Bearer Token 鉴权（空=不鉴权）
+
+# ── AI 优化接口 ──────────────────────────────────────────────
+ai:
+  provider: anthropic       # anthropic / openai / rule
+  model: "claude-sonnet-4-6"
+  api_key: "${AI_API_KEY}"
+  optimize_interval: 86400  # 每日触发一次（秒）
+  min_trades_before_suggest: 10
+
+# ── 数据库 ───────────────────────────────────────────────────
+database:
+  type: sqlite              # sqlite / mysql / postgresql
+  path: "data/trading.db"  # SQLite 路径
+  # MySQL/PostgreSQL 时填以下字段：
+  # host: "127.0.0.1"
+  # port: 3306
+  # name: "quant_trading"
+  # user: "${DB_USER}"
+  # password: "${DB_PASSWORD}"
+
+# ── 日志 ─────────────────────────────────────────────────────
+logging:
+  level: INFO               # DEBUG / INFO / WARNING / ERROR
+  format: json              # json / text
+  file: "logs/trading.log"
+  rotation: "1 day"
+  retention: "30 days"
+
+# ── 归因与损失统计 ───────────────────────────────────────────
+analytics:
+  report_dir: "data/reports"
+  loss_report_daily: true
+  idle_cost_annual_rate: 1.5  # 闲置资金机会成本（年化%）

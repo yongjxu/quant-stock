@@ -1,0 +1,19 @@
+{
+  "_comment": "复制本文件为 broker_config.json，填入真实参数后生效",
+
+  "broker_type": "easytrader",
+
+  "easytrader": {
+    "_comment": "同花顺独立委托版配置",
+    "client": "tonghuashun",
+    "exe_path": "C:/同花顺软件/同花顺/hexin.exe",
+    "comm_password": "你的通讯密码（部分券商无需填）"
+  },
+
+  "qmt": {
+    "_comment": "迅投MiniQMT配置（适合华泰、国君、中信等支持QMT的券商）",
+    "account_id":    "你的资金账号",
+    "account_type":  "STOCK",
+    "mini_qmt_path": "C:/国泰君安/bin/miniQMT"
+  }
+}

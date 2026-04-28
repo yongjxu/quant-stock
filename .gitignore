@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# 虚拟环境
+venv/
+.venv/
+env/
+
+# 数据库文件
+*.db
+*.sqlite
+*.sqlite3
+
+# 数据缓存
+data/price_cache/
+data/hedge_system/
+data/history/
+data/*.parquet
+data/*.csv
+
+# 模型文件
+models/
+*.pkl
+*.joblib
+*.h5
+*.pt
+*.pth
+*.onnx
+
+# 训练/报告输出
+finrl_reports/
+qlib_reports/
+qlib_integration/
+finrl_integration/
+training_report.json
+decision_today.json
+
+# 日志
+*.log
+logs/
+
+# 环境变量 / 密钥
+.env
+*.env
+broker_config.json
+auto_trade_config.json
+modules/auto_trade/broker_config.json
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb

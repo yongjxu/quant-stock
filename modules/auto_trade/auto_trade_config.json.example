@@ -1,0 +1,16 @@
+{
+  "_comment": "复制为 auto_trade_config.json，按自身资金规模调整",
+
+  "repo_amount_cny":       100000,
+  "mmf_amount_cny":         10000,
+  "etf_spread_amount_cny":  20000,
+
+  "risk": {
+    "max_single_order_cny":  50000,
+    "max_daily_orders":      10,
+    "repo_max_cny":          200000,
+    "mmf_max_cny":            50000,
+    "etf_max_cny":            30000,
+    "dedup_window_min":       60
+  }
+}

@@ -164,7 +164,10 @@ class AIOptimizer:
     def _call_anthropic(self, prompt: str) -> str:
         try:
             import anthropic
-            client = anthropic.Anthropic(api_key=self._api_key)
+            import httpx
+            # 直连，不使用系统代理
+            http_client = httpx.Client(proxy=None, trust_env=False)
+            client = anthropic.Anthropic(api_key=self._api_key, http_client=http_client)
             msg = client.messages.create(
                 model=self._model,
                 max_tokens=1024,

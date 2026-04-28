@@ -616,6 +616,7 @@ _NAV_PAGES = [
     "🤖 AI 分析",
     "⚖️ 对冲套利",
     "⚡ 多策略套利",
+    "💹 量化交易",
     "📈 策略回测",
     "🌐 市场热点",
     "🌍 海外市场",
@@ -3449,6 +3450,608 @@ def _render_self_learning_tab():
             st.info("decision_today.json 不存在，请先运行盘前决策")
     except Exception as _e:
         st.warning(f"读取决策文件失败: {_e}")
+
+
+# ══════════════════════════════════════════════════════════════════
+# 页面：量化交易（低风险套利自动执行框架）
+# ══════════════════════════════════════════════════════════════════
+
+def _qt_engine_ctx():
+    """
+    获取或初始化量化交易引擎上下文（存于 session_state，仅初始化一次）。
+    引擎在后台线程运行，Streamlit rerun 不会重置。
+    """
+    if "qt_ctx" in st.session_state:
+        return st.session_state["qt_ctx"]
+
+    import sys, os
+    qt_path = os.path.join(os.path.dirname(__file__), "quant_trading")
+    if qt_path not in sys.path:
+        sys.path.insert(0, qt_path)
+
+    try:
+        import yaml
+        from pathlib import Path
+        cfg_path = Path(qt_path) / "config.yaml"
+        if not cfg_path.exists():
+            cfg_path = Path(qt_path) / "config.yaml.example"
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+    except Exception:
+        cfg = {"mode": "simulation", "capital": {"total": 500000}}
+
+    try:
+        from db.database import init_db
+        import os as _os
+        _os.makedirs("quant_trading/data", exist_ok=True)
+        init_db({"type": "sqlite", "path": "quant_trading/data/trading.db"})
+
+        from gateway.mock_broker import MockBroker
+        from data.market_data import MarketDataManager
+        from risk.risk_manager import RiskManager
+        from execution.order_manager import OrderManager
+        from execution.execution_engine import ExecutionEngine
+        from analytics.pnl_tracker import PnLTracker
+        from analytics.attribution import AttributionEngine
+        from analytics.loss_analyzer import LossAnalyzer
+        from ai.ai_optimizer import AIOptimizer
+
+        capital = cfg.get("capital", {}).get("total", 500000)
+        broker  = MockBroker(initial_cash=capital)
+        broker.login()
+
+        market_data = MarketDataManager(interval=5)
+        risk        = RiskManager(cfg, broker, market_data)
+        om          = OrderManager(broker)
+        engine      = ExecutionEngine(om, risk)
+        engine.start()
+
+        strategies = {}
+        strat_cfgs = cfg.get("strategies", {})
+
+        from strategies.strategy_cash_etf import CashETFStrategy
+        from strategies.strategy_cross_border_etf import CrossBorderETFStrategy
+        from strategies.strategy_cb_arbitrage import CBArbitrageStrategy
+        from strategies.strategy_repo import RepoStrategy
+
+        for name, cls in [
+            ("cash_etf", CashETFStrategy),
+            ("cross_border_etf", CrossBorderETFStrategy),
+            ("cb_arbitrage", CBArbitrageStrategy),
+            ("repo", RepoStrategy),
+        ]:
+            scfg = strat_cfgs.get(name, {})
+            strategies[name] = cls(scfg, broker, market_data)
+
+        pnl  = PnLTracker(broker, capital)
+        attr = AttributionEngine()
+        loss = LossAnalyzer(cfg, broker)
+        ai_o = AIOptimizer(cfg, pnl, loss, strategies)
+
+        class _Ctx:
+            pass
+        ctx = _Ctx()
+        ctx.broker = broker; ctx.market_data = market_data
+        ctx.strategies = strategies; ctx.risk_manager = risk
+        ctx.order_manager = om; ctx.pnl_tracker = pnl
+        ctx.attribution = attr; ctx.loss_analyzer = loss
+        ctx.ai_optimizer = ai_o; ctx.cfg = cfg
+        ctx.error = None
+
+    except Exception as e:
+        class _Ctx:
+            pass
+        ctx = _Ctx()
+        ctx.error = str(e)
+
+    st.session_state["qt_ctx"] = ctx
+    return ctx
+
+
+def page_quant_trading():
+    st.markdown("## 💹 量化交易 — 低风险套利自动执行")
+    st.caption("场内货基 · 跨境ETF · 可转债 · 国债逆回购 | 首创证券对接 | 仅做低风险套利，无杠杆，不做空")
+
+    ctx = _qt_engine_ctx()
+
+    if hasattr(ctx, "error") and ctx.error:
+        st.error(f"引擎初始化失败：{ctx.error}")
+        st.info("请确认 `quant_trading/` 目录存在，并已安装依赖（`pip install -r quant_trading/requirements.txt`）")
+        if st.button("重试初始化"):
+            st.session_state.pop("qt_ctx", None)
+            st.rerun()
+        return
+
+    tab_dash, tab_pos, tab_strat, tab_order, tab_pnl, tab_loss, tab_ai, tab_bt = st.tabs([
+        "🖥️ 控制台", "📦 持仓资金", "⚙️ 策略管理",
+        "📋 委托成交", "📈 损益分析", "🔍 损失归因",
+        "🤖 AI优化", "🔁 回测",
+    ])
+
+    # ── Tab 0: 控制台 ──────────────────────────────────────────
+    with tab_dash:
+        _qt_tab_dashboard(ctx)
+
+    # ── Tab 1: 持仓资金 ────────────────────────────────────────
+    with tab_pos:
+        _qt_tab_positions(ctx)
+
+    # ── Tab 2: 策略管理 ────────────────────────────────────────
+    with tab_strat:
+        _qt_tab_strategies(ctx)
+
+    # ── Tab 3: 委托成交 ────────────────────────────────────────
+    with tab_order:
+        _qt_tab_orders(ctx)
+
+    # ── Tab 4: 损益分析 ────────────────────────────────────────
+    with tab_pnl:
+        _qt_tab_pnl(ctx)
+
+    # ── Tab 5: 损失归因 ────────────────────────────────────────
+    with tab_loss:
+        _qt_tab_loss(ctx)
+
+    # ── Tab 6: AI 优化 ─────────────────────────────────────────
+    with tab_ai:
+        _qt_tab_ai(ctx)
+
+    # ── Tab 7: 回测 ────────────────────────────────────────────
+    with tab_bt:
+        _qt_tab_backtest(ctx)
+
+
+# ── 控制台 ────────────────────────────────────────────────────────
+def _qt_tab_dashboard(ctx):
+    summary = ctx.pnl_tracker.get_summary()
+    balance = ctx.broker.get_balance()
+
+    c1, c2, c3, c4 = st.columns(4)
+    pnl_delta = f"{summary['cum_pnl_pct']:+.3f}%"
+    c1.metric("总资产", f"¥{summary['total_asset']:,.0f}",
+              delta=pnl_delta, delta_color="normal")
+    c2.metric("累计盈亏", f"¥{summary['cum_pnl']:+,.2f}",
+              delta=f"年化{summary['annual_return_pct']:+.1f}%")
+    c3.metric("最大回撤", f"{summary['max_drawdown_pct']:.2f}%",
+              delta=f"胜率 {summary['win_rate_pct']:.1f}%", delta_color="inverse")
+    c4.metric("资金利用率", f"{summary['capital_utilization']:.1f}%",
+              delta=f"成交{summary['total_trades']}笔")
+
+    st.divider()
+
+    col_mode, col_risk, col_info = st.columns([1, 1, 2])
+    with col_mode:
+        st.markdown("**运行模式**")
+        mode = ctx.cfg.get("mode", "simulation")
+        st.markdown(f"{'🟡 仿真' if mode=='simulation' else '🔴 实盘' if mode=='live' else '⚪ 回测'}")
+        if mode == "simulation":
+            st.caption("Mock券商 — 不会真实下单")
+        elif mode == "live":
+            st.caption("⚠️ 首创证券实盘模式")
+
+    with col_risk:
+        st.markdown("**风控状态**")
+        halted = getattr(ctx.risk_manager, "_halted", False)
+        if halted:
+            st.error("🚨 熔断中")
+            if st.button("手动解除熔断", key="qt_resume"):
+                ctx.risk_manager.resume()
+                st.rerun()
+        else:
+            st.success("✅ 正常")
+        daily_pnl = getattr(ctx.risk_manager, "_daily_pnl", 0)
+        st.caption(f"当日P&L: ¥{daily_pnl:+.2f}")
+
+    with col_info:
+        st.markdown("**策略状态**")
+        rows = []
+        for name, strat in ctx.strategies.items():
+            rows.append({"策略": name, "状态": "运行" if strat.is_enabled else "停止"})
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=160)
+
+    # 实时行情快照
+    st.divider()
+    st.markdown("**行情快照**（每5秒自动更新）")
+    all_symbols = []
+    for s in ctx.strategies.values():
+        syms = s.cfg.get("symbols", [])
+        if isinstance(syms, list):
+            all_symbols += syms
+        for t in s.cfg.get("targets", []):
+            if "etf_code" in t:
+                all_symbols.append(t["etf_code"])
+    all_symbols = list(dict.fromkeys(all_symbols))[:12]
+
+    if all_symbols:
+        try:
+            from data.data_source import get_quotes_batch
+            quotes = get_quotes_batch(all_symbols, ttl=5)
+            rows = []
+            for sym in all_symbols:
+                q = quotes.get(sym, {})
+                if q:
+                    chg = q.get("price", 0) / q.get("prev_close", 1) - 1 if q.get("prev_close") else 0
+                    rows.append({
+                        "代码": sym, "名称": q.get("name", ""), "现价": q.get("price", 0),
+                        "涨跌%": round(chg * 100, 3), "成交额(万)": round(q.get("amount", 0) / 10000, 0),
+                    })
+            if rows:
+                df = pd.DataFrame(rows)
+                st.dataframe(df.style.map(
+                    lambda v: "color:#00C851" if isinstance(v, float) and v > 0
+                    else "color:#FF4444" if isinstance(v, float) and v < 0 else "",
+                    subset=["涨跌%"]
+                ), use_container_width=True, hide_index=True, height=200)
+        except Exception as e:
+            st.caption(f"行情获取失败：{e}")
+    else:
+        st.caption("请在策略配置中启用至少一个策略")
+
+
+# ── 持仓资金 ──────────────────────────────────────────────────────
+def _qt_tab_positions(ctx):
+    balance = ctx.broker.get_balance()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("总资产", f"¥{balance.total_asset:,.2f}")
+    c2.metric("可用现金", f"¥{balance.cash:,.2f}")
+    c3.metric("持仓市值", f"¥{balance.market_value:,.2f}")
+    c4.metric("冻结资金", f"¥{balance.frozen:,.2f}")
+
+    st.divider()
+    positions = ctx.broker.get_positions()
+    if not positions:
+        st.info("当前无持仓")
+        return
+
+    rows = [{
+        "代码": p.symbol, "名称": p.name,
+        "持有数量": p.qty, "可卖数量": p.available_qty,
+        "成本价": round(p.cost_price, 4), "现价": round(p.market_price, 4),
+        "市值(元)": round(p.market_value, 2),
+        "浮动盈亏": round(p.unrealized_pnl, 2),
+    } for p in positions]
+    df = pd.DataFrame(rows)
+    st.dataframe(df.style.map(
+        lambda v: "color:#00C851" if isinstance(v, float) and v > 0
+        else "color:#FF4444" if isinstance(v, float) and v < 0 else "",
+        subset=["浮动盈亏"]
+    ), use_container_width=True, hide_index=True)
+
+
+# ── 策略管理 ──────────────────────────────────────────────────────
+def _qt_tab_strategies(ctx):
+    st.markdown("#### 策略启停与参数调整")
+    st.caption("参数修改后立即生效（不重启引擎）。实盘模式修改参数需谨慎。")
+
+    strat_names = list(ctx.strategies.keys())
+    sel = st.selectbox("选择策略", strat_names, key="qt_sel_strat")
+    strat = ctx.strategies[sel]
+
+    c1, c2 = st.columns([1, 4])
+    with c1:
+        if strat.is_enabled:
+            if st.button("⏹ 停止策略", key="qt_stop_strat", type="secondary"):
+                strat.stop()
+                st.rerun()
+        else:
+            if st.button("▶ 启动策略", key="qt_start_strat", type="primary"):
+                strat.start()
+                st.rerun()
+    with c2:
+        st.markdown(f"状态：{'🟢 运行中' if strat.is_enabled else '⚪ 已停止'}")
+
+    st.divider()
+    st.markdown("**当前参数（JSON 可编辑）**")
+    import json
+    default_cfg = json.dumps(strat.cfg, ensure_ascii=False, indent=2, default=str)
+    new_cfg_str = st.text_area("参数", value=default_cfg, height=280, key=f"qt_cfg_{sel}")
+    if st.button("💾 应用参数", key="qt_apply_params"):
+        try:
+            new_cfg = json.loads(new_cfg_str)
+            strat.update_params(new_cfg)
+            st.success("参数已更新")
+        except Exception as e:
+            st.error(f"JSON 解析失败：{e}")
+
+    st.divider()
+    st.markdown("**策略说明**")
+    _descs = {
+        "cash_etf":         "场内货币基金套利：节假日前/月末买入，计多日利息后卖出；常规日监控折价机会",
+        "cross_border_etf": "跨境ETF折溢价：场内价相对IOPV偏离超阈值时申购/赎回套利",
+        "cb_arbitrage":     "可转债折价转股：转债市价<转股价值时买入→转股→卖出正股",
+        "repo":             "国债逆回购：月末/季末/节前尾盘买入GC001/R-001，获取短期高利率",
+    }
+    st.info(_descs.get(sel, ""))
+
+
+# ── 委托成交 ──────────────────────────────────────────────────────
+def _qt_tab_orders(ctx):
+    import json as _json
+    from db.database import get_session
+    from db.models import Order, Trade
+
+    t_orders, t_trades = st.tabs(["委托记录", "成交记录"])
+
+    with t_orders:
+        with get_session() as s:
+            rows = s.query(Order).order_by(Order.created_at.desc()).limit(100).all()
+        if not rows:
+            st.info("暂无委托记录")
+        else:
+            df = pd.DataFrame([{
+                "时间": str(r.created_at)[:16], "策略": r.strategy,
+                "代码": r.symbol, "方向": r.side, "价格": r.price,
+                "数量": r.qty, "成交量": r.filled_qty, "状态": r.status,
+                "滑点": r.slippage, "手续费": r.fee,
+            } for r in rows])
+            st.dataframe(df, use_container_width=True, hide_index=True, height=400)
+
+    with t_trades:
+        with get_session() as s:
+            rows = s.query(Trade).order_by(Trade.traded_at.desc()).limit(200).all()
+        if not rows:
+            st.info("暂无成交记录")
+        else:
+            df = pd.DataFrame([{
+                "时间": str(r.traded_at)[:16], "策略": r.strategy,
+                "代码": r.symbol, "方向": r.side,
+                "数量": r.qty, "价格": r.price,
+                "金额": round(r.amount or 0, 2), "手续费": round(r.fee or 0, 4),
+            } for r in rows])
+            st.dataframe(df, use_container_width=True, hide_index=True, height=400)
+
+
+# ── 损益分析 ──────────────────────────────────────────────────────
+def _qt_tab_pnl(ctx):
+    period = st.radio("统计周期", ["day", "week", "month", "all"],
+                      format_func=lambda x: {"day":"今日","week":"本周","month":"本月","all":"全部"}[x],
+                      horizontal=True, key="qt_pnl_period")
+    data = ctx.pnl_tracker.get_period_pnl(period)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("净盈亏", f"¥{data['net_pnl']:+,.2f}")
+    c2.metric("毛盈亏", f"¥{data['pnl']:+,.2f}")
+    c3.metric("手续费", f"¥{data['fee']:,.4f}")
+    c4.metric("成交额", f"¥{data['turnover']:,.0f}")
+
+    st.divider()
+    # 各策略拆分
+    st.markdown("**策略贡献**")
+    breakdown = ctx.pnl_tracker.get_strategy_breakdown(
+        days={"day":1,"week":7,"month":30,"all":3650}[period]
+    )
+    if breakdown:
+        df = pd.DataFrame(breakdown).rename(columns={
+            "strategy":"策略","pnl":"盈亏(元)","fee":"手续费","turnover":"成交额","trades":"笔数"
+        })
+        st.dataframe(df.style.map(
+            lambda v: "color:#00C851" if isinstance(v, float) and v > 0
+            else "color:#FF4444" if isinstance(v, float) and v < 0 else "",
+            subset=["盈亏(元)"]
+        ), use_container_width=True, hide_index=True)
+
+    # 归因图
+    st.divider()
+    st.markdown("**收益归因**")
+    try:
+        attr_data = ctx.attribution.get_attribution()
+        by_src = attr_data.get("by_source", {})
+        if by_src:
+            import plotly.graph_objects as go
+            labels = list(by_src.keys())
+            values = [abs(v) for v in by_src.values()]
+            colors = ["#4fc3f7" if v >= 0 else "#FF4444"
+                      for v in by_src.values()]
+            fig = go.Figure(go.Pie(labels=labels, values=values,
+                                   marker_colors=colors, hole=0.4))
+            fig.update_layout(
+                paper_bgcolor="#0f1117", plot_bgcolor="#0f1117",
+                font_color="#e0e0e0", height=280, margin=dict(l=20,r=20,t=20,b=20)
+            )
+            st.plotly_chart(fig, use_container_width=True, key="qt_attr_pie")
+    except Exception:
+        st.caption("归因数据不足")
+
+
+# ── 损失归因 ──────────────────────────────────────────────────────
+def _qt_tab_loss(ctx):
+    st.markdown("#### 今日损失分析报告")
+    st.caption("统计6类损失：滑点 · 未成交机会 · 数据延迟 · 手续费 · 资金闲置 · 策略失效")
+
+    if st.button("🔄 生成今日损失报告", key="qt_gen_loss", type="primary"):
+        with st.spinner("分析中…"):
+            try:
+                report = ctx.loss_analyzer.run_daily_analysis()
+                st.session_state["qt_loss_report"] = report
+            except Exception as e:
+                st.error(f"生成失败：{e}")
+
+    report = st.session_state.get("qt_loss_report")
+    if not report:
+        st.info("点击上方按钮生成报告")
+        return
+
+    st.metric("今日总损失", f"¥{report.get('total_loss_cny', 0):.4f}")
+    st.caption(report.get("summary", ""))
+    st.divider()
+
+    losses = report.get("losses", {})
+    loss_labels = {
+        "slippage":           "① 滑点损失",
+        "missed_opportunity": "② 未成交机会损失",
+        "data_delay":         "③ 数据延迟损失",
+        "fee":                "④ 手续费/规费",
+        "idle_capital":       "⑤ 资金闲置损失",
+        "strategy_fail":      "⑥ 策略失效损失",
+    }
+    rows = []
+    for key, label in loss_labels.items():
+        data = losses.get(key, {})
+        amt  = data.get("amount_cny", 0)
+        rows.append({
+            "损失类型": label,
+            "金额(元)": round(amt, 4),
+            "备注": data.get("note", data.get("fee_rate_bps", "")),
+        })
+    df = pd.DataFrame(rows)
+    st.dataframe(df, use_container_width=True, hide_index=True)
+
+    with st.expander("📄 完整 JSON 报告"):
+        import json
+        st.code(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+
+
+# ── AI 优化 ────────────────────────────────────────────────────────
+def _qt_tab_ai(ctx):
+    st.markdown("#### AI 策略优化建议")
+    st.caption("基于历史收益、损失归因、策略参数，由 AI（Claude/OpenAI/规则引擎）生成建议")
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button("🧠 参数优化建议", key="qt_ai_param", use_container_width=True):
+            with st.spinner("AI 分析中…"):
+                try:
+                    result = ctx.ai_optimizer.get_param_suggest()
+                    st.session_state["qt_ai_param_result"] = result
+                except Exception as e:
+                    st.error(f"AI 调用失败：{e}")
+    with col2:
+        if st.button("⚖️ 权重调整建议", key="qt_ai_weight", use_container_width=True):
+            with st.spinner("AI 分析中…"):
+                try:
+                    result = ctx.ai_optimizer.get_strategy_weight()
+                    st.session_state["qt_ai_weight_result"] = result
+                except Exception as e:
+                    st.error(f"AI 调用失败：{e}")
+    with col3:
+        if st.button("🔀 策略开关建议", key="qt_ai_switch", use_container_width=True):
+            with st.spinner("AI 分析中…"):
+                try:
+                    result = ctx.ai_optimizer.get_switch_suggest()
+                    st.session_state["qt_ai_switch_result"] = result
+                except Exception as e:
+                    st.error(f"AI 调用失败：{e}")
+
+    # 展示建议
+    for key, title in [
+        ("qt_ai_param_result", "参数优化建议"),
+        ("qt_ai_weight_result", "权重调整建议"),
+        ("qt_ai_switch_result", "策略开关建议"),
+    ]:
+        result = st.session_state.get(key)
+        if not result:
+            continue
+        st.divider()
+        st.markdown(f"**{title}**")
+        if isinstance(result, dict) and result:
+            for strategy, params in result.items():
+                if isinstance(params, dict):
+                    with st.expander(f"📌 {strategy}", expanded=True):
+                        import json
+                        st.json(params)
+        else:
+            st.caption("暂无建议（数据不足或 AI Key 未配置）")
+
+    # 待审批建议
+    st.divider()
+    st.markdown("**待审批建议列表**")
+    pending = ctx.ai_optimizer.get_pending_suggestions()
+    if not pending:
+        st.caption("暂无待审批建议")
+    else:
+        for sug in pending[:10]:
+            with st.expander(f"[{sug['date']}] {sug['strategy']} · {sug['param_key']}", expanded=False):
+                st.write(f"**从** `{sug['from']}` **→** `{sug['to']}`")
+                st.caption(sug.get("reason", ""))
+                if st.button("✅ 应用此建议", key=f"qt_apply_{sug['id']}"):
+                    ok = ctx.ai_optimizer.apply_suggestion(sug["id"])
+                    st.success("已应用" if ok else "应用失败")
+                    st.rerun()
+
+
+# ── 回测 ──────────────────────────────────────────────────────────
+def _qt_tab_backtest(ctx):
+    st.markdown("#### 历史回测")
+    st.caption("使用 Mock 券商回放历史行情，评估策略表现")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        bt_start = st.date_input("开始日期", value=pd.Timestamp.now() - pd.Timedelta(days=90),
+                                  key="qt_bt_start")
+    with c2:
+        bt_end = st.date_input("结束日期", value=pd.Timestamp.now(), key="qt_bt_end")
+    with c3:
+        bt_capital = st.number_input("初始资金", value=500000, step=10000, key="qt_bt_capital")
+
+    active_strats = [name for name, s in ctx.strategies.items() if s.is_enabled]
+    sel_strats = st.multiselect("回测策略", list(ctx.strategies.keys()),
+                                 default=active_strats[:2], key="qt_bt_strats")
+
+    if st.button("🚀 开始回测", key="qt_run_bt", type="primary"):
+        with st.spinner("回测中，正在拉取历史数据…"):
+            try:
+                import sys, os
+                qt_path = os.path.join(os.path.dirname(__file__), "quant_trading")
+                if qt_path not in sys.path:
+                    sys.path.insert(0, qt_path)
+
+                from backtest.backtester import Backtester
+                from strategies.strategy_cash_etf import CashETFStrategy
+                from strategies.strategy_cross_border_etf import CrossBorderETFStrategy
+                from strategies.strategy_cb_arbitrage import CBArbitrageStrategy
+                from strategies.strategy_repo import RepoStrategy
+
+                name_to_cls = {
+                    "cash_etf": CashETFStrategy,
+                    "cross_border_etf": CrossBorderETFStrategy,
+                    "cb_arbitrage": CBArbitrageStrategy,
+                    "repo": RepoStrategy,
+                }
+                cls_list = [name_to_cls[n] for n in sel_strats if n in name_to_cls]
+
+                bt = Backtester(
+                    cfg=ctx.cfg,
+                    strategy_classes=cls_list,
+                    start=str(bt_start),
+                    end=str(bt_end),
+                    initial_cash=bt_capital,
+                )
+                result = bt.run()
+                st.session_state["qt_bt_result"] = result
+            except Exception as e:
+                st.error(f"回测失败：{e}")
+                import traceback
+                st.code(traceback.format_exc())
+
+    result = st.session_state.get("qt_bt_result")
+    if not result:
+        return
+
+    summary = result.summary()
+    st.divider()
+    c1, c2, c3, c4 = st.columns(4)
+    pnl_delta = f"{summary['total_pnl'] / bt_capital * 100:+.2f}%"
+    c1.metric("总盈亏", f"¥{summary['total_pnl']:+,.2f}", delta=pnl_delta)
+    c2.metric("年化收益", f"{summary['annual_return']:+.2f}%")
+    c3.metric("最大回撤", f"{summary['max_drawdown']:.2f}%", delta_color="inverse")
+    c4.metric("胜率 / 笔数", f"{summary['win_rate']:.1f}% / {summary['trade_count']}笔")
+    c5, c6 = st.columns(2)
+    c5.metric("夏普比率", f"{summary['sharpe']:.3f}")
+
+    if result.daily_equity:
+        import plotly.graph_objects as go
+        df_eq = pd.DataFrame(result.daily_equity)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=df_eq["date"], y=df_eq["equity"],
+                                  name="净值", line=dict(color="#4fc3f7", width=2)))
+        fig.update_layout(
+            paper_bgcolor="#0f1117", plot_bgcolor="#1e2130",
+            font_color="#e0e0e0", height=320,
+            xaxis=dict(gridcolor="#2d3250"), yaxis=dict(gridcolor="#2d3250"),
+            margin=dict(l=40, r=20, t=30, b=30),
+            title="资金曲线",
+        )
+        st.plotly_chart(fig, use_container_width=True, key="qt_bt_curve")
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -7533,6 +8136,9 @@ def main():
 
     elif _nav == "⚡ 多策略套利":
         page_multi_arb()
+
+    elif _nav == "💹 量化交易":
+        page_quant_trading()
 
     elif _nav == "📈 策略回测":
         t1, t2 = st.tabs(["📈 回测模块", "📝 交易日志"])

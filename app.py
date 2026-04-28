@@ -424,48 +424,46 @@ def _load_batch(batch: list, existing_cache: dict) -> dict:
     with ThreadPoolExecutor(max_workers=min(8, len(need_fetch))) as pool:
         futs = {pool.submit(_process_one_stock, sym, interval_label, gdata, params): sym
                 for sym in need_fetch}
-        try:
-            completed_iter = as_completed(futs, timeout=30)
-        except Exception:
-            completed_iter = (f for f in futs if f.done())
-        try:
-            for fut in completed_iter:
+        def _handle_fut(fut):
+            try:
+                sym, result = fut.result()
+            except Exception as _fe:
+                logger.debug(f"[batch] future error: {_fe}")
+                return
+            new_cache[sym] = result
+            set_stock_cache(sym, result, interval_label)
+            df     = result.get("df", pd.DataFrame())
+            signal = result.get("signal")
+            info   = result.get("info", {})
+            if not df.empty and signal:
                 try:
-                    sym, result = fut.result()
-                except Exception as _fe:
-                    logger.debug(f"[batch] future error: {_fe}")
-                    continue
-                new_cache[sym] = result
+                    _check_alerts(sym, df, signal)
+                    if signal.get("signal") in ("BUY", "SELL", "STOP_LOSS"):
+                        _auto_log_signal(sym, info, df, signal,
+                                         result.get("market_type"), result.get("score", 0))
+                except Exception:
+                    pass
+                try:
+                    _db.upsert_stock_prices(sym, df, interval_label)
+                    _db.upsert_latest_indicators(sym, df, interval_label)
+                    price_now = float(df["close"].iloc[-1])
+                    _db.insert_trade_signal(
+                        symbol=sym, signal=signal,
+                        market_type=result.get("market_type"), score=result.get("score", 0),
+                        price=price_now, stop=result.get("stop"), position=result.get("position"),
+                    )
+                    _db.insert_ml_prediction(sym, result.get("ml"))
+                except Exception as _db_err:
+                    logger.debug(f"[{sym}] DB 写入失败: {_db_err}")
 
-                # 写入 Redis
-                set_stock_cache(sym, result, interval_label)
-
-                df     = result.get("df", pd.DataFrame())
-                signal = result.get("signal")
-                info   = result.get("info", {})
-                if not df.empty and signal:
-                    try:
-                        _check_alerts(sym, df, signal)
-                        if signal.get("signal") in ("BUY", "SELL", "STOP_LOSS"):
-                            _auto_log_signal(sym, info, df, signal,
-                                             result.get("market_type"), result.get("score", 0))
-                    except Exception:
-                        pass
-                    try:
-                        _db.upsert_stock_prices(sym, df, interval_label)
-                        _db.upsert_latest_indicators(sym, df, interval_label)
-                        price_now = float(df["close"].iloc[-1])
-                        _db.insert_trade_signal(
-                            symbol=sym, signal=signal,
-                            market_type=result.get("market_type"), score=result.get("score", 0),
-                            price=price_now, stop=result.get("stop"), position=result.get("position"),
-                        )
-                        _db.insert_ml_prediction(sym, result.get("ml"))
-                    except Exception as _db_err:
-                        logger.debug(f"[{sym}] DB 写入失败: {_db_err}")
+        try:
+            for fut in as_completed(futs, timeout=30):
+                _handle_fut(fut)
         except TimeoutError:
-            done = sum(1 for f in futs if f.done())
-            logger.warning(f"[batch] 超时，已完成 {done}/{len(futs)}，跳过未完成任务")
+            done = [f for f in futs if f.done()]
+            logger.warning(f"[batch] 超时，处理已完成 {len(done)}/{len(futs)} 个任务")
+            for fut in done:
+                _handle_fut(fut)
 
     return new_cache
 
@@ -7302,13 +7300,19 @@ def _run_all_arb_scans() -> dict:
     errors  = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         futs = {ex.submit(fn): key for key, fn in scanners.items()}
-        for fut in concurrent.futures.as_completed(futs, timeout=60):
-            key = futs[fut]
-            try:
-                results[key] = fut.result()
-            except Exception as e:
-                results[key] = []
-                errors[key]  = str(e)
+        try:
+            for fut in concurrent.futures.as_completed(futs, timeout=60):
+                key = futs[fut]
+                try:
+                    results[key] = fut.result()
+                except Exception as e:
+                    results[key] = []
+                    errors[key]  = str(e)
+        except TimeoutError:
+            for fut, key in futs.items():
+                if key not in results:
+                    results[key] = []
+                    errors[key]  = "timeout"
     results["_errors"] = errors
     return results
 

@@ -129,6 +129,6 @@ class BaseStrategy(ABC):
         limit = self.cfg.get("max_position_cny", 0)
         current_mv = sum(
             p.market_value for p in self.broker.get_positions()
-            if p.strategy == self.name if hasattr(p, "strategy") else True
+            if not hasattr(p, "strategy") or p.strategy == self.name
         )
         return max(0.0, limit - current_mv)
